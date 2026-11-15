@@ -1,13 +1,57 @@
 # UnitKeeper Architecture
 
+Проверяемая AS-IS модель находится в [architecture.dsl](architecture.dsl). Она
+составлена по `docker-compose.yml` и runtime-связям в коде; `depends_on` в Compose
+описывает только порядок запуска. Одноразовый `migrate` показан только в Compose,
+а `common` — пакет схемы и миграций, не отдельный процесс. CI запускает
+`npx --yes aact@3.0.1 check` для C4-модели и
+`npx --yes aact@3.0.1 check docker-compose.yml` для топологии запуска.
+Правила ниже применяются к C4-модели и к графу `depends_on` из Compose.
+Compose не описывает все runtime-обращения, поэтому соответствие модели коду
+автоматически не проверяется.
+Для просмотра в VS Code с расширением PlantUML открой `architecture.puml`.
+Это производный файл; после изменения `architecture.dsl` обнови его командой
+`npx --yes aact@3.0.1 generate --format plantuml --output architecture.puml`.
+
+## Архитектурные правила
+
+| Правило AACT | Проверяемое ограничение |
+| --- | --- |
+| `acyclic` | Между компонентами нет циклических зависимостей. |
+| `acl` | Обращение к внешнему Telegram идёт через контейнер с тегом `acl` (бот). |
+| `databaseAccess` | К PostgreSQL могут обращаться только backend, scheduler и одноразовые миграции; Mini App и бот используют HTTP API backend. |
+
+`crud` и `dbPerService` не включены: репозитории здесь модули одного backend,
+а база общая. Их требования к отдельным CRUD-контейнерам и БД на сервис
+не соответствуют этой архитектуре.
+
+## Граница БД в Compose
+
+`db`, `migrate`, `backend` и `scheduler` подключены к закрытой `data_network`.
+Mini App и бот находятся только в `app_network`; backend соединяет сети.
+В production backend и Mini App дополнительно подключены к `web_network` для
+Traefik. У PostgreSQL нет опубликованного порта.
+
+CI проверяет итоговый `docker compose config` для обычного и production запуска,
+обязательно с профилем `telegram`. Скрипт
+[`scripts/check_compose_networks.py`](scripts/check_compose_networks.py) требует
+точный состав сетей и `internal: true` у `data_network`. Если боту понадобится
+прямой доступ к БД и его подключат к этой сети, проверка упадёт. AACT отдельно
+проверяет связи C4-модели и `depends_on`; он не анализирует сети Compose.
+
 ## Контекст системы
 
-UnitKeeper состоит из четырёх независимо запускаемых компонентов:
+Compose описывает шесть процессов:
 
 1. `miniapp` — ежедневный интерфейс внутри Telegram WebView;
 2. `backend` — единственный владелец бизнес-правил и HTTP-контрактов;
 3. `bot` — transport для команд, уведомлений и deep links;
-4. `common` — схема данных, миграции и общая persistence-модель.
+4. `scheduler` — отдельный процесс закрытия спринтов;
+5. `migrate` — одноразовое применение миграций;
+6. `db` — PostgreSQL.
+
+`common` — общий пакет моделей и миграций, используемый backend и мигратором.
+Бот запускается через профиль Compose `telegram`.
 
 ```mermaid
 C4Context

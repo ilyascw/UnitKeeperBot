@@ -26,7 +26,7 @@ services:
 
   miniapp:
     networks:
-      - default
+      - app_network
       - web_network
     labels:
       - "traefik.enable=true"
@@ -39,7 +39,8 @@ services:
 
   backend:
     networks:
-      - default
+      - app_network
+      - data_network
       - web_network
     labels:
       - "traefik.enable=true"

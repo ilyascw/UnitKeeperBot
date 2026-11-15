@@ -1,0 +1,20 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+LAYOUT_WITH_LEGEND()
+AddRelTag("async", $lineStyle = DottedLine())
+
+System_Boundary(unitkeeper, "UnitKeeper") {
+  Container(miniapp, "Mini App", "React", "React application inside Telegram WebView")
+  Container(backend, "Backend API", "FastAPI", "Business rules, HTTP contracts and outbox")
+  Container(bot, "Bot", "aiogram", "Telegram commands and notification delivery", $tags="acl")
+  Container(scheduler, "Scheduler", "APScheduler", "Closes due sprints using backend application code")
+  ContainerDb(db, "PostgreSQL", "PostgreSQL", "Product state, ledger and notification outbox", $tags="Database")
+}
+System_Ext(telegram, "Telegram", "Mini App runtime and Bot API")
+
+Rel(backend, db, "Reads and writes product state")
+Rel(bot, backend, "Uses internal HTTP API; claims and acknowledges outbox events")
+Rel(bot, telegram, "Polls updates and sends messages")
+Rel(miniapp, backend, "Uses public HTTP API")
+Rel(scheduler, db, "Closes sprints and writes outbox events")
+@enduml
