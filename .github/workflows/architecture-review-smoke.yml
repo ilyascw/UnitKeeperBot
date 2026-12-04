@@ -59,3 +59,55 @@ jobs:
     uses: ilyascw/architecture-review-service/.github/workflows/review.yml@2800f46d6c2c2442b6ceca95e20cf52f49de23a8
     secrets:
       REVIEW_HOST: ${{ secrets.REVIEW_HOST }}
+
+  verdict:
+    name: Итог архитектурного ревью
+    needs: review
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: architecture-review
+      - name: Опубликовать находки
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruby <<'RUBY'
+          require 'json'
+          require 'cgi'
+          require 'uri'
+          report = JSON.parse(File.read('review.json'))
+          verdict = report.fetch('verdict')
+          request = report.fetch('request')
+          findings = verdict.fetch('findings')
+          title = case verdict.fetch('status')
+                  when 'findings' then "Обнаружены нарушения: #{findings.size}"
+                  when 'needs_context' then 'Для решения нужен контекст'
+                  when 'no_findings' then report.dig('route', 'status') == 'not_selected' ? 'Полное ревью не требовалось' : 'Нарушений не найдено'
+                  else raise 'Unknown verdict'
+                  end
+          def escape_command(value)
+            value.to_s.gsub('%', '%25').gsub("\r", '%0D').gsub("\n", '%0A')
+          end
+          def reference(request, revision, citation)
+            path = citation.fetch('path')
+            line = Integer(citation.fetch('line'))
+            escaped_path = path.split('/').map { |s| URI.encode_www_form_component(s).gsub('+', '%20') }.join('/')
+            url = "#{ENV.fetch('GITHUB_SERVER_URL')}/#{ENV.fetch('GITHUB_REPOSITORY')}/blob/#{request.fetch(revision)}/#{escaped_path}#L#{line}"
+            %(<a href="#{CGI.escapeHTML(url)}"><code>#{CGI.escapeHTML(path.split('/').last)}:#{line}</code></a>)
+          end
+          File.open(ENV.fetch('GITHUB_STEP_SUMMARY'), 'a') do |out|
+            out.puts "## #{title}", ''
+            findings.each do |finding|
+              change = finding.fetch('change')
+              message = finding.fetch('consequence')
+              out.puts "<p><strong>#{CGI.escapeHTML(message)}</strong></p>"
+              out.puts "<p>Изменение · #{reference(request, 'head_sha', change)}　Правило · #{reference(request, 'base_sha', finding.fetch('policy'))}</p>"
+              file = escape_command(change.fetch('path')).gsub(',', '%2C').gsub(':', '%3A')
+              puts "::warning file=#{file},line=#{Integer(change.fetch('line'))},title=Architecture review::#{escape_command(message)}"
+            end
+            out.puts "<p>#{CGI.escapeHTML(verdict['question'])}</p>" if verdict['question']
+            out.puts '', "PR ##{Integer(request.fetch('pull_number'))} · <code>#{CGI.escapeHTML(request.fetch('head_sha')[0,7])}</code>"
+          end
+          RUBY
