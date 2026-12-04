@@ -101,7 +101,9 @@ jobs:
         with:
           version: "0.10.6"
           enable-cache: true
-          cache-dependency-glob: common/uv.lock
+          cache-dependency-glob: |
+            common/uv.lock
+            backend/uv.lock
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -120,6 +122,9 @@ jobs:
       - name: Test schema and migrations
         working-directory: common
         run: uv run pytest
+      - name: Test transfer rollback in PostgreSQL
+        working-directory: backend
+        run: uv run --frozen --extra dev pytest tests/integration/test_balance_transfer_atomicity.py
 
   miniapp:
     runs-on: ubuntu-latest

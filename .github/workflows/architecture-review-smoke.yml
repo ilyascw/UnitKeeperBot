@@ -1,0 +1,61 @@
+name: Architecture Review Smoke
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    branches: [demo/hw2-smoke-base]
+
+permissions: {}
+
+jobs:
+  denied:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'demo/hw2-smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    env:
+      REVIEW_HOST: ${{ secrets.REVIEW_HOST }}
+    steps:
+      - name: Reject anonymous requests and tokens from an unapproved workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEW_HOST" =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$ ]]
+          origin="https://$REVIEW_HOST"
+
+          expect_status() {
+            local expected=$1 name=$2 actual
+            shift 2
+            actual=$(curl --proto '=https' --silent --show-error --max-time 15 \
+              --output /dev/null --write-out '%{http_code}' "$@")
+            printf '%s: HTTP %s (expected %s)\n' "$name" "$actual" "$expected"
+            [[ "$actual" == "$expected" ]]
+          }
+
+          request_token() {
+            local audience=$1
+            token=$(curl --proto '=https' --silent --show-error --fail --max-time 10 \
+              --header "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              --get --data-urlencode "audience=$audience" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value | strings')
+            echo "::add-mask::$token"
+          }
+
+          expect_status 200 health "$origin/healthz"
+          create_request=(--header 'Content-Type: application/json' --data-binary '{}' "$origin/v1/reviews")
+          expect_status 401 anonymous "${create_request[@]}"
+          expect_status 401 malformed --header 'Authorization: Bearer invalid' "${create_request[@]}"
+          expect_status 401 anonymous-status "$origin/v1/reviews/review-000000000000000000000000000000000000000000000000"
+          request_token "$origin/incorrect-audience"
+          expect_status 401 wrong-audience --header "Authorization: Bearer $token" "${create_request[@]}"
+          request_token "$origin"
+          expect_status 403 wrong-workflow --header "Authorization: Bearer $token" "${create_request[@]}"
+
+  review:
+    needs: denied
+    permissions:
+      id-token: write
+    uses: ilyascw/architecture-review-service/.github/workflows/review.yml@2800f46d6c2c2442b6ceca95e20cf52f49de23a8
+    secrets:
+      REVIEW_HOST: ${{ secrets.REVIEW_HOST }}
