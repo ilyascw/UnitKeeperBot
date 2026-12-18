@@ -1,4 +1,8 @@
-name: Architecture Review Smoke
+name: ArchReview
+run-name: "Архитектурное ревью · PR #${{ github.event.number }}"
+concurrency:
+  group: archreview-${{ github.event.number }}
+  cancel-in-progress: true
 
 on:
   pull_request:
@@ -9,6 +13,7 @@ permissions: {}
 
 jobs:
   denied:
+    name: Проверка доступа к API
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'demo/hw2-smoke'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -53,6 +58,7 @@ jobs:
           expect_status 403 wrong-workflow --header "Authorization: Bearer $token" "${create_request[@]}"
 
   review:
+    name: Анализ изменений
     needs: denied
     permissions:
       id-token: write
@@ -61,15 +67,19 @@ jobs:
       REVIEW_HOST: ${{ secrets.REVIEW_HOST }}
 
   verdict:
-    name: Итог архитектурного ревью
+    name: Проверка замечаний и ссылок
     needs: review
     runs-on: ubuntu-24.04
     permissions: {}
+    outputs:
+      title: ${{ steps.report.outputs.title }}
+      body: ${{ steps.report.outputs.body }}
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: architecture-review
-      - name: Опубликовать находки
+      - name: Сформировать отчёт и отметить строки
+        id: report
         shell: bash
         run: |
           set -euo pipefail
@@ -77,37 +87,101 @@ jobs:
           require 'json'
           require 'cgi'
           require 'uri'
+          require 'base64'
+
           report = JSON.parse(File.read('review.json'))
-          verdict = report.fetch('verdict')
           request = report.fetch('request')
+          pr = JSON.parse(File.read(ENV.fetch('GITHUB_EVENT_PATH'))).fetch('pull_request')
+          repo = ENV.fetch('GITHUB_REPOSITORY')
+          abort 'Report does not belong to this PR revision' unless
+            request.values_at('repository', 'pull_number', 'head_sha', 'base_sha') ==
+            [repo, pr.fetch('number'), pr.dig('head', 'sha'), pr.dig('base', 'sha')]
+          root = "#{ENV.fetch('GITHUB_SERVER_URL')}/#{repo}"
+          head = request.fetch('head_sha')
+          verdict = report.fetch('verdict')
           findings = verdict.fetch('findings')
           title = case verdict.fetch('status')
-                  when 'findings' then "Обнаружены нарушения: #{findings.size}"
-                  when 'needs_context' then 'Для решения нужен контекст'
-                  when 'no_findings' then report.dig('route', 'status') == 'not_selected' ? 'Полное ревью не требовалось' : 'Нарушений не найдено'
+                  when 'findings'
+                    noun = {1=>'замечание', 2=>'замечания', 3=>'замечания', 4=>'замечания'}.fetch(findings.size, 'замечаний')
+                    "⚠️ #{findings.size} #{noun} к изменениям"
+                  when 'needs_context' then '🔎 Нужен ответ автора'
+                  when 'no_findings'
+                    report.dig('route', 'status') == 'not_selected' ? 'Проверка пропущена по правилам отбора' : '✅ Замечаний нет'
                   else raise 'Unknown verdict'
                   end
-          def escape_command(value)
-            value.to_s.gsub('%', '%25').gsub("\r", '%0D').gsub("\n", '%0A')
+
+          def text(value)
+            CGI.escapeHTML(value.gsub(/[[:space:]]+/, ' ').strip).gsub('@','&#64;')
           end
-          def reference(request, revision, citation)
+          def source(root, sha, citation)
             path = citation.fetch('path')
             line = Integer(citation.fetch('line'))
-            escaped_path = path.split('/').map { |s| URI.encode_www_form_component(s).gsub('+', '%20') }.join('/')
-            url = "#{ENV.fetch('GITHUB_SERVER_URL')}/#{ENV.fetch('GITHUB_REPOSITORY')}/blob/#{request.fetch(revision)}/#{escaped_path}#L#{line}"
-            %(<a href="#{CGI.escapeHTML(url)}"><code>#{CGI.escapeHTML(path.split('/').last)}:#{line}</code></a>)
+            path_url = path.split('/').map { |s| URI.encode_www_form_component(s).gsub('+', '%20') }.join('/')
+            %(<a href="#{root}/blob/#{sha}/#{path_url}#L#{line}"><code>#{text(File.basename(path))}:#{line}</code></a>)
           end
-          File.open(ENV.fetch('GITHUB_STEP_SUMMARY'), 'a') do |out|
-            out.puts "## #{title}", ''
-            findings.each do |finding|
-              change = finding.fetch('change')
-              message = finding.fetch('consequence')
-              out.puts "<p><strong>#{CGI.escapeHTML(message)}</strong></p>"
-              out.puts "<p>Изменение · #{reference(request, 'head_sha', change)}　Правило · #{reference(request, 'base_sha', finding.fetch('policy'))}</p>"
-              file = escape_command(change.fetch('path')).gsub(',', '%2C').gsub(':', '%3A')
-              puts "::warning file=#{file},line=#{Integer(change.fetch('line'))},title=Architecture review::#{escape_command(message)}"
-            end
-            out.puts "<p>#{CGI.escapeHTML(verdict['question'])}</p>" if verdict['question']
-            out.puts '', "PR ##{Integer(request.fetch('pull_number'))} · <code>#{CGI.escapeHTML(request.fetch('head_sha')[0,7])}</code>"
+          def command(value)
+            value.gsub('%', '%25').gsub("\r", '%0D').gsub("\n", '%0A')
+          end
+
+          labels = {'CORP-TX'=>'Атомарность транзакций', 'CORP-DATA'=>'Границы владения данными',
+                    'CORP-DEP'=>'Зависимости между слоями', 'CORP-API'=>'Совместимость контрактов',
+                    'CORP-NET'=>'Сетевая доступность', 'CORP-GOV'=>'Изменение правил'}
+          body = ["## ArchReview · #{title}"]
+          findings.each do |finding|
+            change, policy, rule = finding.values_at('change', 'policy', 'rule')
+            label = labels.fetch(rule, 'Архитектурное правило')
+            message = finding.fetch('consequence')
+            body << "<p><strong>#{label}</strong> · #{source(root, head, change)}</p>"
+            body << "<pre><code>#{text(change.fetch('quote'))}</code></pre>"
+            body << "<p>#{text(message)}</p>"
+            rule_source = if policy.fetch('path') == '@corporate/SKILL.md'
+                            "Корпоративный стандарт · строка #{Integer(policy.fetch('line'))}"
+                          else
+                            source(root, request.fetch('base_sha'), policy)
+                          end
+            body << "<details><summary>Основание · #{text(rule)}</summary>\n\n<p>#{rule_source}</p>\n<p>#{text(policy.fetch('quote'))}</p>\n\n</details>"
+            file = command(change.fetch('path')).gsub(',', '%2C').gsub(':', '%3A')
+            puts "::warning file=#{file},line=#{Integer(change.fetch('line'))},title=ArchReview · #{label}::#{command(message)}"
+          end
+          body << "<p>#{text(verdict.fetch('question'))}</p>" if verdict['question']
+          if findings.any?
+            body << '**Перед слиянием** проверьте замечание по коду и правилу. После исправления отправьте новый коммит.'
+          end
+          body << "---\nPR ##{pr.fetch('number')} · [`#{head[0,7]}`](#{root}/commit/#{head}) · [Проверка и трейс](#{root}/actions/runs/#{ENV.fetch('GITHUB_RUN_ID')})"
+          markdown = body.join("\n\n")
+          File.write(ENV.fetch('GITHUB_STEP_SUMMARY'), markdown)
+          File.open(ENV.fetch('GITHUB_OUTPUT'), 'a') do |out|
+            out.puts "title=#{title}", "body=#{Base64.strict_encode64(markdown)}"
           end
           RUBY
+
+  publish:
+    name: ${{ needs.verdict.outputs.title }}
+    needs: verdict
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Обновить вердикт в обсуждении PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPORT: ${{ needs.verdict.outputs.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${REPORT:?Missing report}"
+          repo="repos/$GITHUB_REPOSITORY"
+          marker='<!-- archreview:verdict -->'
+          comments="$repo/issues/$PR/comments"
+          id=$(gh api --paginate "$comments" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- archreview:verdict -->"))) | .id')
+          [[ "$(gh api "$repo/pulls/$PR" --jq .head.sha)" == "$HEAD_SHA" ]] || { echo "PR updated, skipping obsolete verdict"; exit 0; }
+          { echo "$marker"; printf '%s' "$REPORT" | base64 --decode; } > report.md
+          if [[ -z "$id" ]]; then
+            gh api "$comments" -X POST -F body=@report.md --jq .html_url
+          else
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api "$repo/issues/comments/$id" -X PATCH -F body=@report.md --jq .html_url
+          fi
