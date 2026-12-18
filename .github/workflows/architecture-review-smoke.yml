@@ -21,18 +21,21 @@ jobs:
       id-token: write
     env:
       REVIEW_HOST: ${{ secrets.REVIEW_HOST }}
+      REVIEW_INGRESS_IPV4: ${{ secrets.REVIEW_INGRESS_IPV4 }}
     steps:
       - name: Reject anonymous requests and tokens from an unapproved workflow
         shell: bash
         run: |
           set -euo pipefail
           [[ "$REVIEW_HOST" =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$ ]]
+          [[ "$REVIEW_INGRESS_IPV4" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
           origin="https://$REVIEW_HOST"
 
           expect_status() {
             local expected=$1 name=$2 actual
             shift 2
             actual=$(curl --proto '=https' --silent --show-error --max-time 15 \
+              --resolve "$REVIEW_HOST:443:$REVIEW_INGRESS_IPV4" \
               --output /dev/null --write-out '%{http_code}' "$@")
             printf '%s: HTTP %s (expected %s)\n' "$name" "$actual" "$expected"
             [[ "$actual" == "$expected" ]]
@@ -62,9 +65,10 @@ jobs:
     needs: denied
     permissions:
       id-token: write
-    uses: ilyascw/architecture-review-service/.github/workflows/review.yml@2800f46d6c2c2442b6ceca95e20cf52f49de23a8
+    uses: ilyascw/architecture-review-service/.github/workflows/review.yml@17bdd447b49a51e1864d9a502f1c6cc18232beff
     secrets:
       REVIEW_HOST: ${{ secrets.REVIEW_HOST }}
+      REVIEW_INGRESS_IPV4: ${{ secrets.REVIEW_INGRESS_IPV4 }}
 
   verdict:
     name: Проверка замечаний и ссылок
