@@ -230,7 +230,7 @@ class SqlAlchemyGroupRepository:
             raise BusinessRuleViolation("Insufficient balance for this transfer")
         sender.current_balance -= amount
         recipient.current_balance += amount
-        await self._session.commit()
+        await self._session.flush()
         return sender.current_balance, recipient.current_balance
 
     async def _fetch_group(self, *, group_id: int) -> Group | None:

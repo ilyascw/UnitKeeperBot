@@ -7,14 +7,14 @@ concurrency:
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-    branches: [demo/hw2-smoke-base]
+    branches: [feature/balance-transfers]
 
 permissions: {}
 
 jobs:
   denied:
     name: Проверка доступа к API
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'demo/hw2-smoke'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/persist-group-balances'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
